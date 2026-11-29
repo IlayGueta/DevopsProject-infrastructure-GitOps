@@ -4,11 +4,9 @@ metadata:
   name: my-project
   namespace: argocd
 spec:
-  description: Allow access to a specific Git repository and branch
+  description: GitOps deployments for the Infrastructure API in the hr namespace
   sourceRepos:
     - https://github.com/IlayGueta/DevopsProject-infrastructure-GitOps.git
   destinations:
-    - namespace: '*'
+    - namespace: hr
       server: https://kubernetes.default.svc
-  sourceNamespaces:
-    - '*'

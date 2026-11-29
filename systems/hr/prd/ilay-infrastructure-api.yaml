@@ -1,0 +1,84 @@
+---
+# Source: infrastructure-api/templates/service.yaml
+apiVersion: v1
+kind: Service
+
+metadata:
+  name: ilay-infrastructure-api-infrastructure-api
+
+spec:
+  type: ClusterIP
+
+  selector:
+    app: ilay-infrastructure-api-infrastructure-api
+
+  ports:
+    - port: 80
+      targetPort: 5000
+---
+# Source: infrastructure-api/templates/deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ilay-infrastructure-api-infrastructure-api
+spec:
+  replicas: 1
+
+  selector:
+    matchLabels:
+      app: ilay-infrastructure-api-infrastructure-api
+
+  template:
+    metadata:
+      labels:
+        app: ilay-infrastructure-api-infrastructure-api
+
+    spec:
+      containers:
+        - name: infrastructure-api
+
+          image: "ilaygueta/ilay-infrastructure-api:18"
+          imagePullPolicy: IfNotPresent
+
+          ports:
+            - containerPort: 5000
+
+          resources:
+            limits:
+              cpu: 500m
+              memory: 256Mi
+            requests:
+              cpu: 100m
+              memory: 128Mi
+
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 5000
+
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 5000
+---
+# Source: infrastructure-api/templates/ingress.yaml
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+
+metadata:
+  name: ilay-infrastructure-api-infrastructure-api
+
+spec:
+  ingressClassName: nginx
+
+  rules:
+    - host: infrastructure.local
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: ilay-infrastructure-api-infrastructure-api
+                port:
+                  number: 80

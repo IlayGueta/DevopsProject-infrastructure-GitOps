@@ -1,0 +1,35 @@
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: systems-manifests
+  namespace: argocd
+spec:
+  goTemplate: true
+  goTemplateOptions:
+    - missingkey=error
+  generators:
+    - git:
+        repoURL: https://github.com/IlayGueta/DevopsProject-infrastructure-GitOps.git
+        revision: main
+        files:
+          - path: systems/*/dev/*.yaml
+  template:
+    metadata:
+      name: '{{index .path.segments 1}}-{{index .path.segments 2}}-{{.path.filename | trimSuffix ".yaml" | lower}}'
+    spec:
+      project: my-project
+      source:
+        repoURL: https://github.com/IlayGueta/DevopsProject-infrastructure-GitOps.git
+        targetRevision: main
+        path: '{{.path.path}}'
+        directory:
+          include: '{{.path.filename}}'
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: '{{index .path.segments 1}}'
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+        syncOptions:
+          - CreateNamespace=true
