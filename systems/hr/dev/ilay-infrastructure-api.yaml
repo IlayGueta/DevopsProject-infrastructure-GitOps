@@ -37,7 +37,7 @@ spec:
       containers:
         - name: infrastructure-api
 
-          image: "ilaygueta/ilay-infrastructure-api:18"
+          image: "ilaygueta/ilay-infrastructure-api:6"
           imagePullPolicy: IfNotPresent
 
           ports:
