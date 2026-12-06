@@ -1,128 +1,142 @@
-# Infrastructure API GitOps
+# Infrastructure API | GitOps
 
-This repository holds rendered Kubernetes manifests for the Infrastructure API and its Argo CD configuration. Jenkins builds and publishes the application image, renders the Helm chart with the build tag, and commits the dev manifest here. Argo CD automatically deploys that Git revision. The Python application, Dockerfile, Jenkinsfile, and Helm chart remain in the separate code repository.
+Kubernetes deployment configuration for the Infrastructure API course project. This repository is the source of truth for the desired application state. Jenkins publishes a versioned container image and generates Kubernetes manifests; Argo CD reconciles those manifests with the local Kubernetes cluster.
 
-The complete flow was validated on 2026-12-01: Jenkins build 7 updated dev from image tag 6 to 7, and Argo CD deployed it without a manual refresh or sync. The Application reached Synced and Healthy, and the application endpoints returned HTTP 200 through Ingress.
+**Related repositories**
 
-## Repository structure
+- [Application source, Jenkins pipeline and Helm chart](https://github.com/IlayGueta/DevopsProject-containerized-infrastructure-app)
+- [Docker Hub image](https://hub.docker.com/r/ilaygueta/ilay-infrastructure-api)
+- [Terraform infrastructure](https://github.com/IlayGueta/DevopsProject-infrastructure-Terraform) — separate AWS EC2 builder environment.
+
+## Repository layout
 
 ```text
 ApplicationSet/
-  project.yaml
-  systems-manifests.yaml
-systems/hr/
-  dev/ilay-infrastructure-api.yaml
-  qa/ilay-infrastructure-api.yaml
-  prd/ilay-infrastructure-api.yaml
+├── project.yaml
+└── systems-manifests.yaml
+systems/
+└── hr/
+    ├── dev/ilay-infrastructure-api.yaml
+    ├── qa/ilay-infrastructure-api.yaml
+    └── prd/ilay-infrastructure-api.yaml
+README.md
 ```
 
-Each application file is the output of `helm template`, containing a Service, Deployment, and Ingress. It is not a Helm values file. Resource names derive from the Helm release name through the existing chart helper.
+| Path | Responsibility |
+| --- | --- |
+| `ApplicationSet/project.yaml` | Defines the Argo CD project `my-project`, the allowed Git repository and the `hr` destination in the local cluster. |
+| `ApplicationSet/systems-manifests.yaml` | Generates Argo CD Applications from development manifests. |
+| `systems/hr/dev/` | Desired state of the active development deployment, updated by Jenkins. |
+| `systems/hr/qa/` and `systems/hr/prd/` | Stored manifests for future environments. |
+
+Application manifests contain a Deployment, Service and Ingress. The Helm chart and its values remain in the application repository; this repository stores rendered Kubernetes YAML, not a Helm release.
+
+## Delivery workflow
+
+```mermaid
+flowchart LR
+    A[Application repository] --> B[Jenkins CI]
+    B -->|Publish versioned image| C[Docker Hub]
+    B -->|Render Helm chart| D[GitOps main branch]
+    D -->|Desired state| E[Argo CD]
+    E -->|Reconcile| F[Kubernetes]
+    C -->|Pull image| F
+```
+
+1. Jenkins checks out the application code, builds the Docker image and runs Trivy, SonarQube and a smoke test.
+2. The successful image is pushed to Docker Hub with the Jenkins build number as its tag.
+3. Jenkins renders the Helm chart using that image reference and updates `systems/hr/dev/ilay-infrastructure-api.yaml`.
+4. The pipeline commits the manifest to `main` if its content has changed. Argo CD detects the revision and applies the desired state to Kubernetes.
+
+For reference, the rendering step uses the following command from the application repository (with Jenkins-provided environment variables and the GitOps repository cloned into `gitops/`):
+
+```sh
+helm template "$APP_NAME" ./chart \
+  --namespace hr \
+  --set-string image.repository="$IMAGE_REPO" \
+  --set-string image.tag="$IMAGE_TAG" \
+  > "gitops/systems/hr/dev/$APP_NAME.yaml"
+```
+
+The pipeline writes to DEV only. Credentials are supplied by Jenkins, not stored in the manifests. `helm template` generates YAML without installing resources; application deployment is handled by Argo CD.
 
 ## Environments
 
-| Environment | Image tag at validation | Replicas | Ingress host | Automatic deployment |
-| --- | --- | --- | --- | --- |
-| dev | 7 | 1 | infrastructure.local | Enabled through the ApplicationSet |
-| qa | 18 | 1 | infrastructure.local | Disabled in the single-cluster lab |
-| prd | 18 | 1 | infrastructure.local | Disabled in the single-cluster lab |
+| Setting | DEV | QA | PRD |
+| --- | --- | --- | --- |
+| Argo CD discovery | Enabled | Disabled | Disabled |
+| Destination namespace | `hr` | Not deployed | Not deployed |
+| Manifest updates | Jenkins | Retained in Git | Retained in Git |
+| Replicas in manifest | 1 | 1 | 1 |
+| Ingress host | `infrastructure.local` | `infrastructure.local` | `infrastructure.local` |
 
-The table records the validated snapshot; Jenkins changes the dev tag on subsequent successful builds. qa and prd retain the initial tag 18 and have not been promoted by this pipeline.
-
-The environments currently share the same replica count, resources, ports, and Ingress host. The department `hr` is the Kubernetes namespace. Only dev is selected by `systems/*/dev/*.yaml`. Deploying these environment files together into hr would cause resource collisions. Separate clusters or a revised isolation design are required before enabling additional environments.
-
-## Pipeline updates
-
-The Jenkins job named `Jenkinsfile` reads the code repository's `Jenkinsfile` from main. Its Deploy stage:
-
-1. Clones this GitOps repository on main into the agent workspace.
-2. Runs Helm against the chart checked out from the code repository, with the application name as the release and BUILD_NUMBER as image.tag.
-3. Writes directly to `gitops/systems/hr/dev/ilay-infrastructure-api.yaml`.
-4. Stages that application file and skips the commit if there is no change.
-5. Commits and pushes automatically using the Jenkins credential with ID `github` and Git tool `Default`.
-
-Git operations run in the jnlp container and rendering runs in the helm container; they share the Pod workspace. The github credential is Username with password, with the GitHub personal access token in the password field. Its repository permissions must allow writing contents to this repository. The pipeline also uses credentials named dockerhub and sonar-token for their respective stages. Keep tokens out of source control and renew them before expiration.
-
-## Render manifests manually
-
-For a manual render, run from the code repository with Helm installed. Replace 7 with an image tag that is already available in Docker Hub.
-
-```sh
-helm lint ./chart
-helm template ilay-infrastructure-api ./chart --namespace hr --set-string image.tag=7 > ../DevopsProject-infrastructure-GitOps/systems/hr/dev/ilay-infrastructure-api.yaml
-```
-
-Render qa and prd to their respective paths when preparing or promoting a release. Environment differences can be supplied with `-f` values files while rendering; the committed application files remain plain Kubernetes YAML.
+Only DEV is active in the single-cluster lab. QA and PRD are prepared as manifest files, but no automated promotion or deployment is configured for them. Before activating additional environments, configure isolation (separate namespaces or clusters), permitted Argo CD destinations and distinct ingress routing.
 
 ## Argo CD configuration
 
-`ApplicationSet/project.yaml` restricts application sources to this GitOps repository and the destination to hr in the local cluster. Its clusterResourceWhitelist permits Namespace resources so that CreateNamespace=true can create the destination namespace on a fresh cluster. This permission is separate from the destination restriction.
+The Git files generator discovers `systems/*/dev/*.yaml` on `main`. Each matching file produces an Application named after its department, environment and manifest filename. For this project, the generated Application is `hr-dev-ilay-infrastructure-api`.
 
-`ApplicationSet/systems-manifests.yaml` uses `my-project`, selects dev application files with a Git files generator, and creates one Application per file. directory.include selects only that application's manifest. Automated synchronization, pruning, and self-healing are enabled. The generated Application is `hr-dev-ilay-infrastructure-api`.
+The generated Application uses the department as its destination namespace and `directory.include` to select only its own manifest. The configured AppProject permits the `hr` namespace and the creation of Namespace resources.
 
-With Argo CD installed and the reviewed GitOps files available on remote main, apply the bootstrap configuration from this repository:
+| Sync setting | Effect |
+| --- | --- |
+| Automatic sync | Reconciles changes committed to Git. |
+| `selfHeal: true` | Corrects drift in managed resources. |
+| `prune: true` | Removes managed resources that are no longer declared in Git. |
+| `CreateNamespace=true` | Creates the destination namespace if required and permitted. |
 
-```sh
-kubectl --context docker-desktop -n argocd apply -f ApplicationSet/project.yaml
-kubectl --context docker-desktop -n argocd apply -f ApplicationSet/systems-manifests.yaml
-kubectl --context docker-desktop -n argocd get applications,applicationsets
-kubectl --context docker-desktop -n hr get pods
-```
+### Bootstrap
 
-Application manifests are managed by Argo CD after bootstrap. The AppProject and ApplicationSet themselves are applied separately; the generated application does not manage those bootstrap files. A later edit to project.yaml therefore also needs to be applied to the cluster.
-
-Changes are discovered by Argo CD's periodic reconciliation, so a Git push does not necessarily trigger an immediate rollout.
-
-## Local Ingress setup
-
-The validated setup uses F5 NGINX Ingress Controller chart 2.9.1, with custom resources disabled, a NodePort Service on HTTP port 31080, and IngressClass nginx. This is a different controller from the retired Kubernetes ingress-nginx project. The controller chart was rendered with Helm and applied with kubectl; it is not a Helm-managed release.
-
-The controller's external-status-address is configured to the actual node InternalIP, obtained with `kubectl get nodes -o wide`. During validation that address was 172.19.0.3. Re-evaluate it when recreating the cluster. Reporting that address allows Argo CD to assess the Ingress as Healthy, while the NodePort provides the route on port 31080.
-
-The Jenkins container was connected to the Docker network kind for the routing test. From a client that can reach that node network:
+With Argo CD installed, the GitOps repository accessible and the correct Kubernetes context selected, run from this repository:
 
 ```sh
-curl --fail -H "Host: infrastructure.local" http://172.19.0.3:31080/health
-curl --fail -H "Host: infrastructure.local" http://172.19.0.3:31080/machines
+kubectl apply -f ApplicationSet/project.yaml
+kubectl apply -f ApplicationSet/systems-manifests.yaml
+kubectl -n argocd get applicationsets,applications
 ```
 
-For access from a host that cannot route directly to the node network, start a local port-forward:
+These commands configure Argo CD itself. Subsequent application updates are applied by Argo CD, not by manually applying the generated application manifest. Changes to the bootstrap files must be applied separately.
+
+## Application access
+
+The active Deployment runs one replica of `ilaygueta/ilay-infrastructure-api` with a build-numbered tag. The container listens on port `5000`. A ClusterIP Service exposes port `80` and routes to port `5000`; the NGINX Ingress routes `infrastructure.local` to that Service. Readiness and liveness probes use `/health`.
+
+Check the deployed resources and the image reference:
 
 ```sh
-kubectl --context docker-desktop -n nginx-ingress port-forward --address 127.0.0.1 service/nginx-ingress-controller 18081:80
+kubectl -n hr get deployments,pods,svc,ingress
+kubectl -n hr get deployment ilay-infrastructure-api -o jsonpath='{.spec.template.spec.containers[0].image}'
 ```
 
-In another terminal:
+To open the Argo CD UI, keep this command running and visit `https://localhost:8081`:
 
 ```sh
-curl --fail -H "Host: infrastructure.local" http://127.0.0.1:18081/health
-curl --fail -H "Host: infrastructure.local" http://127.0.0.1:18081/machines
+kubectl -n argocd port-forward svc/argocd-server 8081:443
 ```
 
-Keep that terminal running while accessing the application and stop the port-forward afterward. The Host header selects the application's Ingress route.
+For local application testing without DNS configuration, use a separate terminal:
 
-## Validation results
+```sh
+kubectl -n hr port-forward svc/ilay-infrastructure-api 8082:80
+```
 
-The complete CI and GitOps flow was validated on 2026-12-01 using Docker Desktop Kubernetes v1.34.3, Argo CD v3.6.3, and Helm v3.17.3.
+From another terminal (Windows PowerShell):
 
-- Earlier Helm lint, rendering, and server dry-run checks passed for the manifests.
-- Jenkins build 6 successfully published image :6 and committed its dev manifest. Argo CD subsequently deployed that revision after cluster bootstrap.
-- With Argo CD already running on :6, [Jenkins build 7](http://localhost:8080/job/Jenkinsfile/7/) finished SUCCESS, including Docker build, Trivy, SonarQube, image push, and GitOps update. This confirms stage execution, not a separately configured quality gate.
-- Jenkins created and pushed [commit 7f3fc76](https://github.com/IlayGueta/DevopsProject-infrastructure-GitOps/commit/7f3fc76e23b568e1f0d3039393460c470b0049ae), `Deploy ilay-infrastructure-api:7 to hr/dev`.
-- Argo CD detected the new revision through periodic reconciliation, without a manual refresh or sync. Its sync operation was automated and Succeeded.
-- Application hr-dev-ilay-infrastructure-api reached Synced and Healthy at that exact commit.
-- The new Pod ran image ilaygueta/ilay-infrastructure-api:7, reached Ready 1/1, and had zero restarts at inspection.
-- GET /health returned HTTP 200 with status healthy; GET /machines and GET / returned HTTP 200 through the NGINX Ingress NodePort from the Jenkins container.
-- The Namespace permission was server-validated and applied. hr already existed at that point; automatic namespace creation with the updated permission has not been retested on another fresh cluster.
+```powershell
+curl.exe --fail http://localhost:8082/health
+curl.exe --fail http://localhost:8082/machines
+```
 
-The Jenkins build link is local to the lab machine. Cluster state and controller installations must be restored if the Docker Desktop cluster is deleted and recreated. That includes Argo CD, the Ingress controller, the bootstrap files, and the jenkins-agents ServiceAccount/RBAC. Jenkins' Kubernetes connection token and CA certificate must also match the recreated cluster.
+Direct access through `infrastructure.local` requires a reachable Ingress controller and local hostname resolution. Service port-forwarding bypasses the Ingress and does not validate its routing.
 
-## Remaining improvements
+## Rollback
 
-The tested Jenkins-to-GitOps-to-Argo CD deployment flow is complete. Further improvements include environment-specific values for qa/prd, a deliberate promotion process, and an additional GitOps-managed application for the optional bonus.
+Restore a previously working DEV manifest in Git and commit the change to `main`. Ensure the referenced image tag is still available in Docker Hub. Argo CD will reconcile the restored desired state; verify the Application status and the health endpoint. A direct `helm rollback` is not the rollback mechanism for this GitOps deployment.
 
-## References
+## Validation
 
-- Code repository: https://github.com/IlayGueta/DevopsProject-containerized-infrastructure-app
-- GitOps repository: https://github.com/IlayGueta/DevopsProject-infrastructure-GitOps
-- Argo CD setup: https://argo-cd.readthedocs.io/en/stable/getting_started/
-- NGINX controller: https://docs.nginx.com/nginx-ingress-controller/install/helm/open-source/
+Verified in the local lab on 6 December 2026:
+
+- Helm lint and template rendering passed after correcting duplicate resource names in the Helm helper.
+- Jenkins build #9 completed successfully, and the DEV Application reached **Synced** and **Healthy** in Argo CD. The renamed resources were present, with one Ready Pod and zero restarts at inspection.
+- `/health` and `/machines` responded through the Service port-forward. Direct hostname access was not revalidated because `infrastructure.local` did not resolve locally.
