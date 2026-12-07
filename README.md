@@ -45,13 +45,14 @@ flowchart LR
 
 1. Jenkins checks out the application code, builds the Docker image and runs Trivy, SonarQube and a smoke test.
 2. The successful image is pushed to Docker Hub with the Jenkins build number as its tag.
-3. Jenkins renders the Helm chart using that image reference and updates `systems/hr/dev/ilay-infrastructure-api.yaml`.
+3. Jenkins renders the Helm chart using `chart/values-dev.yaml` and that image reference, then updates `systems/hr/dev/ilay-infrastructure-api.yaml`.
 4. The pipeline commits the manifest to `main` if its content has changed. Argo CD detects the revision and applies the desired state to Kubernetes.
 
 For reference, the rendering step uses the following command from the application repository (with Jenkins-provided environment variables and the GitOps repository cloned into `gitops/`):
 
 ```sh
 helm template "$APP_NAME" ./chart \
+  -f ./chart/values-dev.yaml \
   --namespace hr \
   --set-string image.repository="$IMAGE_REPO" \
   --set-string image.tag="$IMAGE_TAG" \
@@ -64,13 +65,20 @@ The pipeline writes to DEV only. Credentials are supplied by Jenkins, not stored
 
 | Setting | DEV | QA | PRD |
 | --- | --- | --- | --- |
-| Argo CD discovery | Enabled | Disabled | Disabled |
-| Destination namespace | `hr` | Not deployed | Not deployed |
-| Manifest updates | Jenkins | Retained in Git | Retained in Git |
-| Replicas in manifest | 1 | 1 | 1 |
-| Ingress host | `infrastructure.local` | `infrastructure.local` | `infrastructure.local` |
+| Helm values override | `chart/values-dev.yaml` | `chart/values-qa.yaml` | `chart/values-prd.yaml` |
+| Resource name and application label | `ilay-infrastructure-api` | `ilay-infrastructure-api-qa` | `ilay-infrastructure-api-prd` |
+| Replicas | 1 | 2 | 3 |
+| CPU request / limit per container | 100m / 500m | 150m / 600m | 200m / 1000m |
+| Memory request / limit per container | 128Mi / 256Mi | 192Mi / 384Mi | 256Mi / 512Mi |
+| Ingress host | `dev.infrastructure.local` | `qa.infrastructure.local` | `prd.infrastructure.local` |
+| Manifest updates | Jenkins | Manual rendering | Manual rendering |
+| Argo CD deployment | Active (`hr`) | Not configured | Not configured |
 
-Only DEV is active in the single-cluster lab. QA and PRD are prepared as manifest files, but no automated promotion or deployment is configured for them. Before activating additional environments, configure isolation (separate namespaces or clusters), permitted Argo CD destinations and distinct ingress routing.
+The chart loads `values.yaml` by default. Each environment file overrides only its own settings, and Jenkins supplies the DEV image repository and build-number tag through `--set-string`. All environments share the container port `5000`, Service port `80`, ClusterIP Service type and `/health` probes.
+
+QA and PRD manifests are rendered manually from the application chart using their respective values files and environment-specific release names. Their existing image tag (`18`) was retained when regenerating the manifests; the tag's availability and runtime behavior were not verified. There is no automated promotion pipeline for these environments.
+
+Only DEV is active in the single-cluster lab. Before activating QA or PRD, configure separate namespaces or clusters and permitted Argo CD destinations. Their distinct resource names and ingress hosts reduce naming conflicts but do not provide environment isolation by themselves. Resource sizing is illustrative, not based on load testing. The API stores records in local JSON files, so multiple replicas would not share a consistent data store without additional storage/application changes.
 
 ## Argo CD configuration
 
@@ -99,7 +107,7 @@ These commands configure Argo CD itself. Subsequent application updates are appl
 
 ## Application access
 
-The active Deployment runs one replica of `ilaygueta/ilay-infrastructure-api` with a build-numbered tag. The container listens on port `5000`. A ClusterIP Service exposes port `80` and routes to port `5000`; the NGINX Ingress routes `infrastructure.local` to that Service. Readiness and liveness probes use `/health`.
+The active Deployment runs one replica of `ilaygueta/ilay-infrastructure-api` with a build-numbered tag. The container listens on port `5000`. A ClusterIP Service exposes port `80` and routes to port `5000`; the NGINX Ingress routes `dev.infrastructure.local` to that Service. Readiness and liveness probes use `/health`.
 
 Check the deployed resources and the image reference:
 
@@ -127,7 +135,25 @@ curl.exe --fail http://localhost:8082/health
 curl.exe --fail http://localhost:8082/machines
 ```
 
-Direct access through `infrastructure.local` requires a reachable Ingress controller and local hostname resolution. Service port-forwarding bypasses the Ingress and does not validate its routing.
+Service port-forwarding bypasses the Ingress and does not validate its routing.
+
+### Test Ingress routing
+
+The local lab uses the NGINX Ingress Controller in namespace `nginx-ingress`. Its Service, `nginx-ingress-controller`, is a NodePort Service exposing HTTP on Service port `80` and NodePort `31080`. The application has its own ClusterIP Service in `hr` (port `80` to container port `5000`).
+
+To test actual Ingress routing without changing local DNS, keep this command running in one terminal:
+
+```powershell
+kubectl -n nginx-ingress port-forward svc/nginx-ingress-controller 8083:80
+```
+
+In another terminal (Windows PowerShell):
+
+```powershell
+curl.exe --fail -H "Host: dev.infrastructure.local" http://localhost:8083/health
+```
+
+The explicit HTTP Host header selects the DEV Ingress rule. Browser access using the hostname requires local name resolution and a reachable Ingress endpoint; the port-forward test does not validate DNS or direct NodePort reachability.
 
 ## Rollback
 
@@ -135,8 +161,10 @@ Restore a previously working DEV manifest in Git and commit the change to `main`
 
 ## Validation
 
-Verified in the local lab on 6 December 2026:
+Verified in the local lab on 7 December 2026:
 
-- Helm lint and template rendering passed after correcting duplicate resource names in the Helm helper.
-- Jenkins build #9 completed successfully, and the DEV Application reached **Synced** and **Healthy** in Argo CD. The renamed resources were present, with one Ready Pod and zero restarts at inspection.
-- `/health` and `/machines` responded through the Service port-forward. Direct hostname access was not revalidated because `infrastructure.local` did not resolve locally.
+- Helm lint and template rendering succeeded for the three environment values files.
+- QA and PRD manifests were rendered and pushed to Git; the Jenkins pipeline completed successfully and published the updated DEV manifest with `dev.infrastructure.local`.
+- The DEV `/health` endpoint responded through the NGINX Ingress Controller port-forward with the matching HTTP Host header.
+
+QA and PRD were not deployed or runtime-tested. Local hostname resolution was not verified.
