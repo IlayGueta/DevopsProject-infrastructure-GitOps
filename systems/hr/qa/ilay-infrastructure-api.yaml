@@ -1,16 +1,16 @@
----
+﻿---
 # Source: infrastructure-api/templates/service.yaml
 apiVersion: v1
 kind: Service
 
 metadata:
-  name: ilay-infrastructure-api-infrastructure-api
+  name: ilay-infrastructure-api-qa
 
 spec:
   type: ClusterIP
 
   selector:
-    app: ilay-infrastructure-api-infrastructure-api
+    app: ilay-infrastructure-api-qa
 
   ports:
     - port: 80
@@ -20,18 +20,18 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: ilay-infrastructure-api-infrastructure-api
+  name: ilay-infrastructure-api-qa
 spec:
-  replicas: 1
+  replicas: 2
 
   selector:
     matchLabels:
-      app: ilay-infrastructure-api-infrastructure-api
+      app: ilay-infrastructure-api-qa
 
   template:
     metadata:
       labels:
-        app: ilay-infrastructure-api-infrastructure-api
+        app: ilay-infrastructure-api-qa
 
     spec:
       containers:
@@ -45,11 +45,11 @@ spec:
 
           resources:
             limits:
-              cpu: 500m
-              memory: 256Mi
+              cpu: 600m
+              memory: 384Mi
             requests:
-              cpu: 100m
-              memory: 128Mi
+              cpu: 150m
+              memory: 192Mi
 
           readinessProbe:
             httpGet:
@@ -66,19 +66,19 @@ apiVersion: networking.k8s.io/v1
 kind: Ingress
 
 metadata:
-  name: ilay-infrastructure-api-infrastructure-api
+  name: ilay-infrastructure-api-qa
 
 spec:
   ingressClassName: nginx
 
   rules:
-    - host: infrastructure.local
+    - host: qa.infrastructure.local
       http:
         paths:
           - path: /
             pathType: Prefix
             backend:
               service:
-                name: ilay-infrastructure-api-infrastructure-api
+                name: ilay-infrastructure-api-qa
                 port:
                   number: 80
