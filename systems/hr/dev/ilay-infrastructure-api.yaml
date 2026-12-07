@@ -37,7 +37,7 @@ spec:
       containers:
         - name: infrastructure-api
 
-          image: "ilaygueta/ilay-infrastructure-api:9"
+          image: "ilaygueta/ilay-infrastructure-api:10"
           imagePullPolicy: IfNotPresent
 
           ports:
@@ -72,7 +72,7 @@ spec:
   ingressClassName: nginx
 
   rules:
-    - host: infrastructure.local
+    - host: dev.infrastructure.local
       http:
         paths:
           - path: /
